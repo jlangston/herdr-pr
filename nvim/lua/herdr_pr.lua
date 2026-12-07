@@ -19,6 +19,8 @@ local S = {
   threads = {}, -- PR review threads: {path, line, resolved, outdated, comments, text}
   notes = {}, -- local notes: {path, l1, l2, text, code}
   timer = nil,
+  base = nil, -- sha the diff is taken against
+  unified = vim.g.herdr_pr_unified == true, -- one-column diff instead of side by side
 }
 M.state = S
 M.config = { prefix = vim.g.herdr_pr_prefix or "<leader>h" }
@@ -189,9 +191,69 @@ local function apply(buf)
   vim.diagnostic.set(ns, buf, out)
 end
 
+-- ── unified diff overlay ────────────────────────────────────────────────────
+-- diffview has no inline layout, so unified mode shows its single-window
+-- layout (the real file) and draws the diff on top: added lines tinted,
+-- removed lines as virtual lines where they used to be.
+local uns = vim.api.nvim_create_namespace("herdr_pr_unified")
+
+--- Parse `git diff -U0` output into hunks: { start, count, old = {lines} },
+--- where start/count describe the new side.
+function M._parse_hunks(diff)
+  local hunks, cur = {}, nil
+  for line in ((diff or "") .. "\n"):gmatch("(.-)\n") do
+    local start, count = line:match("^@@ %-%d+,?%d* %+(%d+),?(%d*) @@")
+    if start then
+      cur = { start = tonumber(start), count = count == "" and 1 or tonumber(count), old = {} }
+      hunks[#hunks + 1] = cur
+    elseif cur and line:sub(1, 1) == "-" then
+      cur.old[#cur.old + 1] = line:sub(2)
+    end
+  end
+  return hunks
+end
+
+local function unified(buf)
+  local rel = rel_path(buf)
+  if not rel or not vim.api.nvim_buf_is_loaded(buf) then
+    return
+  end
+  if not S.unified then
+    return vim.api.nvim_buf_clear_namespace(buf, uns, 0, -1)
+  end
+  run_async({ "git", "diff", "-U0", "--no-color", S.base or "HEAD", "--", rel }, S.root, function(out)
+    if not vim.api.nvim_buf_is_loaded(buf) then
+      return
+    end
+    vim.api.nvim_buf_clear_namespace(buf, uns, 0, -1)
+    if not out or not S.unified then -- toggled off while git was running
+      return
+    end
+    local last = vim.api.nvim_buf_line_count(buf)
+    for _, h in ipairs(M._parse_hunks(out)) do
+      for l = h.start, math.min(h.start + h.count - 1, last) do
+        vim.api.nvim_buf_set_extmark(buf, uns, l - 1, 0, { line_hl_group = "DiffAdd", sign_text = "+", sign_hl_group = "Added" })
+      end
+      if #h.old > 0 then
+        local virt = {}
+        for _, text in ipairs(h.old) do
+          virt[#virt + 1] = { { "- " .. text, "DiffDelete" } }
+        end
+        -- a pure deletion (count 0) sits after line `start`; otherwise the old
+        -- lines go above the first line that replaced them
+        local above = h.count > 0 or h.start == 0
+        local row = math.min(math.max(h.start, 1), last) - 1
+        vim.api.nvim_buf_set_extmark(buf, uns, row, 0, { virt_lines = virt, virt_lines_above = above })
+      end
+    end
+  end)
+end
+
 local function apply_all()
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-    apply(buf)
+    -- one odd buffer must not stop the rest from being decorated
+    pcall(apply, buf)
+    pcall(unified, buf)
   end
 end
 
@@ -498,6 +560,38 @@ local function diff_base(root, pr)
   end
 end
 
+--- (Re)open diffview on S.base in the current layout: side by side, or the
+--- single-window layout that the unified overlay draws on.
+function M._show_diff()
+  if vim.fn.exists(":DiffviewOpen") == 0 then
+    pcall(function()
+      require("lazy").load({ plugins = { "diffview.nvim" } })
+    end)
+  end
+  pcall(vim.cmd, "DiffviewClose")
+  local okc, conf = pcall(function()
+    return require("diffview.config").get_config()
+  end)
+  if okc and conf and conf.view and conf.view.default then
+    M._split_layout = M._split_layout or conf.view.default.layout
+    conf.view.default.layout = S.unified and "diff1_plain" or M._split_layout
+  end
+  -- A single rev diffs against the working tree, so the file shown is the real
+  -- one: editable, LSP-aware, and includes the agent's uncommitted work.
+  local ok, err = pcall(vim.cmd, S.base and ("DiffviewOpen " .. S.base) or "DiffviewOpen")
+  if not ok then
+    notify("diffview.nvim failed to open: " .. tostring(err), vim.log.levels.ERROR)
+  end
+end
+
+--- Switch between the unified and the side-by-side diff.
+function M.toggle_unified()
+  S.unified = not S.unified
+  M._show_diff()
+  vim.defer_fn(apply_all, 300)
+  notify(S.unified and "unified diff" or "side-by-side diff")
+end
+
 --- Open the cockpit. opts: { cwd, agent, pr } — all optional.
 function M.open(opts)
   opts = opts or {}
@@ -516,18 +610,9 @@ function M.open(opts)
 
   local sha, ref = diff_base(root, S.pr)
   local head = run({ "git", "rev-parse", "HEAD" }, root)
-  if vim.fn.exists(":DiffviewOpen") == 0 then
-    pcall(function()
-      require("lazy").load({ plugins = { "diffview.nvim" } })
-    end)
-  end
-  pcall(vim.cmd, "DiffviewClose")
-  -- A single rev diffs against the working tree, so the right-hand side is the
-  -- real file: editable, LSP-aware, and includes the agent's uncommitted work.
-  local ok, err = pcall(vim.cmd, (sha and sha ~= head) and ("DiffviewOpen " .. sha) or "DiffviewOpen")
-  if not ok then
-    notify("diffview.nvim failed to open: " .. tostring(err), vim.log.levels.ERROR)
-  end
+  S.base = (sha and sha ~= head) and sha or nil
+  M._show_diff()
+
 
   local bits = { pr_label() }
   if S.pr then
@@ -698,6 +783,7 @@ local KEYS = {
   { "n", function() M.jump(1) end, "next thread / note" },
   { "N", function() M.jump(-1) end, "previous thread / note" },
   { "a", "goto_agent", "jump to the agent's pane" },
+  { "u", "toggle_unified", "unified ⇄ side-by-side diff" },
   { "r", "refresh", "reload the diff and PR threads" },
   { "o", "octo", "open the PR in Octo (reply / approve on GitHub)" },
   { "p", "pick", "pick another PR" },
@@ -746,10 +832,20 @@ function M.setup(opts)
     underline = false,
     severity_sort = true,
   }, ns)
-  vim.api.nvim_create_autocmd({ "BufReadPost", "BufWinEnter" }, {
-    group = vim.api.nvim_create_augroup("herdr_pr", { clear = true }),
-    callback = function(ev)
-      apply(ev.buf)
+  local group = vim.api.nvim_create_augroup("herdr_pr", { clear = true })
+  local function decorate(ev)
+    local buf = vim.api.nvim_buf_is_valid(ev.buf) and ev.buf or vim.api.nvim_get_current_buf()
+    pcall(apply, buf)
+    pcall(unified, buf)
+  end
+  vim.api.nvim_create_autocmd({ "BufReadPost", "BufWinEnter", "BufWritePost" }, { group = group, callback = decorate })
+  -- diffview puts files into its windows without firing the buffer events
+  -- above; it announces them with its own User events instead.
+  vim.api.nvim_create_autocmd("User", {
+    group = group,
+    pattern = { "DiffviewDiffBufRead", "DiffviewDiffBufWinEnter" },
+    callback = function()
+      decorate({ buf = vim.api.nvim_get_current_buf() })
     end,
   })
   for _, k in ipairs(KEYS) do

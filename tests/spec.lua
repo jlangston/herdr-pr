@@ -46,6 +46,20 @@ eq(vim.tbl_map(function(r) return { r.pr.number, r.role, #r.agents, r.worktree }
   { { 1, "authoring", 1, "/wt/a" }, { 2, "reviewing", 0 }, { 4, "reviewing", 1 } }, "rows")
 eq(#M._rows(prs, ags, "me", {}, true), 4, "all rows")
 
+-- unified diff hunks
+local hunks = M._parse_hunks(table.concat({
+  "diff --git a/x b/x", "--- a/x", "+++ b/x",
+  "@@ -3 +3,2 @@ ctx", "-old three", "+new three", "+new four",
+  "@@ -10,2 +10,0 @@", "-gone a", "-gone b",
+  "@@ -0,0 +20 @@", "+added",
+}, "\n"))
+eq(hunks, {
+  { start = 3, count = 2, old = { "old three" } },
+  { start = 10, count = 0, old = { "gone a", "gone b" } },
+  { start = 20, count = 1, old = {} },
+}, "hunks")
+eq(M._parse_hunks(""), {}, "empty diff")
+
 -- composed messages
 local msg = M._compose_notes({ { path = "a.rb", l1 = 3, l2 = 5, text = "rename this", code = "x = 1" }, { path = "b.rb", l1 = 9, l2 = 9, text = "why", code = "y" } }, "PR #1 (t)")
 eq(msg:find("2 comments", 1, true) ~= nil and msg:find("1. a.rb:3-5", 1, true) ~= nil and msg:find("2. b.rb:9\n", 1, true) ~= nil, true, "notes message")

@@ -43,7 +43,8 @@ command = "jlangston.pr.prs"
 
 ## Keys (inside the cockpit)
 
-The prefix is `<leader>h`; set `vim.g.herdr_pr_prefix` to change it.
+The prefix is `<leader>h`; set `vim.g.herdr_pr_prefix` to change it. Set
+`vim.g.herdr_pr_unified = true` to start in the unified diff.
 
 | Key | Action |
 | --- | --- |
@@ -54,6 +55,7 @@ The prefix is `<leader>h`; set `vim.g.herdr_pr_prefix` to change it.
 | `t` | Unresolved threads and pending notes in the quickfix list |
 | `n` / `N` | Next / previous thread or note |
 | `a` | Jump to the agent's pane |
+| `u` | Switch between unified and side-by-side diff |
 | `r` | Reload the diff and threads |
 | `o` | Open the PR in Octo |
 | `p` / `P` | Pick another PR / pick from every open PR |
