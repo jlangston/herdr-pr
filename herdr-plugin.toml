@@ -1,0 +1,31 @@
+id = "jlangston.pr"
+name = "PR Cockpit"
+version = "0.1.0"
+min_herdr_version = "0.9.3"
+description = "Review the PR a Claude Code agent is authoring or reviewing in Neovim, beside the agent: diffs, PR threads inline, local notes sent back to the agent."
+platforms = ["linux", "macos"]
+
+# Both actions run bin/action.lua with nvim's own Lua interpreter, so the plugin
+# has no build step and no dependency beyond nvim, git and gh.
+
+# The cockpit itself. Opened by the actions below as a split beside the agent,
+# never directly: it expects --cwd and HERDR_PR_* from bin/action.lua.
+[[panes]]
+id = "cockpit"
+title = "PR cockpit"
+placement = "split"
+command = ["sh", "bin/cockpit.sh"]
+
+# Open the cockpit for the focused pane: its cwd, its branch's PR, its agent.
+[[actions]]
+id = "review"
+title = "PR cockpit: review this agent's PR"
+contexts = ["pane", "workspace"]
+command = ["nvim", "-l", "bin/action.lua", "review"]
+
+# Pick from every open PR that belongs to a repo an agent is working in.
+[[actions]]
+id = "prs"
+title = "PR cockpit: pick a PR"
+contexts = ["pane", "workspace"]
+command = ["nvim", "-l", "bin/action.lua", "prs"]
